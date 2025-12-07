@@ -1,0 +1,25 @@
+# Compiler files
+cache/
+out/
+broadcast/
+lib/
+
+# Ignores development broadcast logs
+!/broadcast
+/broadcast/*/31337/
+/broadcast/**/dry-run/
+
+# Docs
+docs/
+
+# Dotenv file
+.env
+
+# Foundry
+out/
+cache/
+broadcast/
+
+# Misc
+.DS_Store
+*.log
