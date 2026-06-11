@@ -38,8 +38,18 @@ contract NFTMarketplaceTest is Test {
     MockERC721 erc721;
     MockERC1155 erc1155;
     MockERC20 erc20;
-    address seller = address(1);
-    address buyer = address(2);
+
+    address seller = makeAddr("seller");
+    address buyer = makeAddr("buyer");
+
+    uint256 constant PRICE = 1 ether;
+    // The contract takes a 0.55% fee: fee = price * 55 / 10000.
+    uint256 constant FEE = (PRICE * 55) / 10000;
+    uint256 constant SELLER_AMOUNT = PRICE - FEE;
+
+    // The marketplace is owned by this test contract (it is the deployer), so it
+    // must be able to receive the ETH that withdrawFees() sends to the owner.
+    receive() external payable {}
 
     function setUp() public {
         marketplace = new NFTMarketplace();
@@ -51,34 +61,201 @@ contract NFTMarketplaceTest is Test {
         vm.deal(buyer, 10 ether);
     }
 
+    // ---- helpers --------------------------------------------------------
+
+    function _listERC721ForEth(uint256 tokenId) internal {
+        erc721.mint(seller, tokenId);
+        vm.startPrank(seller);
+        erc721.approve(address(marketplace), tokenId);
+        marketplace.createSale(address(erc721), tokenId, 1, PRICE, address(0), false);
+        vm.stopPrank();
+    }
+
+    // ---- createSale -----------------------------------------------------
+
     function testCreateSaleERC721() public {
-        vm.prank(seller);//making the seller msg.sender to create the sale 
-        erc721.mint(seller,1);//mints token with id 1 and transfers it to seller
-
-        // Approve marketplace to transfer the NFT
+        erc721.mint(seller, 1);
+        vm.startPrank(seller);
         erc721.approve(address(marketplace), 1);
-
-        // Create sale
-        marketplace.createSale(address(erc721), 1, 1, 1 ether, address(erc20), false);
+        marketplace.createSale(address(erc721), 1, 1, PRICE, address(erc20), false);
+        vm.stopPrank();
 
         (
             address sellerAddress,
-            address contractAddress, 
-            uint256 tokenId, 
-            uint256 quantity, 
-            uint256 price, 
-            address paymentToken, 
-            bool isERC1155, 
+            address contractAddress,
+            uint256 tokenId,
+            uint256 quantity,
+            uint256 price,
+            address paymentToken,
+            bool isERC1155,
             bool isActive
         ) = marketplace.sales(1);
 
-        assertEq(sellerAddress, seller);//owner of NFT
+        assertEq(sellerAddress, seller);
         assertEq(contractAddress, address(erc721));
         assertEq(tokenId, 1);
         assertEq(quantity, 1);
-        assertEq(price, 1 ether);
+        assertEq(price, PRICE);
         assertEq(paymentToken, address(erc20));
         assertEq(isERC1155, false);
         assertTrue(isActive);
+    }
+
+    function testCreateSaleERC1155() public {
+        erc1155.mint(seller, 7, 10);
+        vm.startPrank(seller);
+        erc1155.setApprovalForAll(address(marketplace), true);
+        marketplace.createSale(address(erc1155), 7, 5, PRICE, address(0), true);
+        vm.stopPrank();
+
+        (,, uint256 tokenId, uint256 quantity,,, bool isERC1155, bool isActive) = marketplace.sales(1);
+        assertEq(tokenId, 7);
+        assertEq(quantity, 5);
+        assertTrue(isERC1155);
+        assertTrue(isActive);
+    }
+
+    function testCreateSaleRevertsOnZeroPrice() public {
+        erc721.mint(seller, 1);
+        vm.startPrank(seller);
+        erc721.approve(address(marketplace), 1);
+        vm.expectRevert(bytes("The price should be greater than 0"));
+        marketplace.createSale(address(erc721), 1, 1, 0, address(0), false);
+        vm.stopPrank();
+    }
+
+    function testCreateSaleRevertsWhenNotOwner() public {
+        erc721.mint(seller, 1);
+        // buyer does not own token 1
+        vm.prank(buyer);
+        vm.expectRevert(bytes("You're not the owner of this NFT"));
+        marketplace.createSale(address(erc721), 1, 1, PRICE, address(0), false);
+    }
+
+    function testCreateSaleRevertsWhenNotApproved() public {
+        erc721.mint(seller, 1);
+        vm.prank(seller);
+        vm.expectRevert(bytes("Marketplace not approved to transfer ERC721 NFTs"));
+        marketplace.createSale(address(erc721), 1, 1, PRICE, address(0), false);
+    }
+
+    function testCreateSaleERC721RevertsWhenQuantityNotOne() public {
+        erc721.mint(seller, 1);
+        vm.startPrank(seller);
+        erc721.approve(address(marketplace), 1);
+        vm.expectRevert(bytes("Quantity must be 1 for an ERC721"));
+        marketplace.createSale(address(erc721), 1, 2, PRICE, address(0), false);
+        vm.stopPrank();
+    }
+
+    // ---- buy (ERC721) ---------------------------------------------------
+
+    function testBuyERC721WithEth() public {
+        _listERC721ForEth(1);
+
+        uint256 sellerBefore = seller.balance;
+        vm.prank(buyer);
+        marketplace.buy{value: PRICE}(1);
+
+        assertEq(erc721.ownerOf(1), buyer);
+        assertEq(seller.balance, sellerBefore + SELLER_AMOUNT);
+        assertEq(marketplace.marketplaceFee(), FEE);
+        assertEq(address(marketplace).balance, FEE);
+
+        (,,,,,,, bool isActive) = marketplace.sales(1);
+        assertFalse(isActive);
+    }
+
+    function testBuyERC721WithErc20() public {
+        erc721.mint(seller, 1);
+        vm.startPrank(seller);
+        erc721.approve(address(marketplace), 1);
+        marketplace.createSale(address(erc721), 1, 1, PRICE, address(erc20), false);
+        vm.stopPrank();
+
+        erc20.mint(buyer, PRICE);
+        vm.startPrank(buyer);
+        erc20.approve(address(marketplace), PRICE);
+        marketplace.buy(1);
+        vm.stopPrank();
+
+        assertEq(erc721.ownerOf(1), buyer);
+        // NOTE: for ERC20 sales the contract only moves SELLER_AMOUNT from buyer to
+        // seller; the fee is accounted in marketplaceFee but not actually collected
+        // in the ERC20 (a known limitation documented in the README).
+        assertEq(erc20.balanceOf(seller), SELLER_AMOUNT);
+        assertEq(marketplace.marketplaceFee(), FEE);
+    }
+
+    function testBuyRevertsOnInsufficientEth() public {
+        _listERC721ForEth(1);
+        vm.prank(buyer);
+        vm.expectRevert(bytes("Incorrect ETH amount"));
+        marketplace.buy{value: PRICE - 1}(1);
+    }
+
+    function testBuyRevertsWhenSaleNotActive() public {
+        _listERC721ForEth(1);
+        vm.prank(buyer);
+        marketplace.buy{value: PRICE}(1);
+
+        // second buy of the same sale should fail
+        vm.deal(buyer, 10 ether);
+        vm.prank(buyer);
+        vm.expectRevert(bytes("Sale is not active"));
+        marketplace.buy{value: PRICE}(1);
+    }
+
+    // ---- buy (ERC1155) --------------------------------------------------
+
+    function testBuyERC1155WithEth() public {
+        erc1155.mint(seller, 3, 10);
+        vm.startPrank(seller);
+        erc1155.setApprovalForAll(address(marketplace), true);
+        marketplace.createSale(address(erc1155), 3, 4, PRICE, address(0), true);
+        vm.stopPrank();
+
+        vm.prank(buyer);
+        marketplace.buy{value: PRICE}(1);
+
+        assertEq(erc1155.balanceOf(buyer, 3), 4);
+        assertEq(erc1155.balanceOf(seller, 3), 6);
+        assertEq(marketplace.marketplaceFee(), FEE);
+    }
+
+    // ---- withdrawFees ---------------------------------------------------
+
+    function testWithdrawFees() public {
+        _listERC721ForEth(1);
+        vm.prank(buyer);
+        marketplace.buy{value: PRICE}(1);
+
+        uint256 ownerBefore = address(this).balance;
+        marketplace.withdrawFees();
+
+        assertEq(address(this).balance, ownerBefore + FEE);
+        assertEq(marketplace.marketplaceFee(), 0);
+    }
+
+    function testWithdrawFeesRevertsWhenNoFees() public {
+        vm.expectRevert(bytes("No fees to withdraw"));
+        marketplace.withdrawFees();
+    }
+
+    function testWithdrawFeesRevertsForNonOwner() public {
+        _listERC721ForEth(1);
+        vm.prank(buyer);
+        marketplace.buy{value: PRICE}(1);
+
+        vm.prank(buyer);
+        vm.expectRevert();
+        marketplace.withdrawFees();
+    }
+
+    // ---- fee math -------------------------------------------------------
+
+    function testFeeIsZeroPointFiveFivePercent() public pure {
+        assertEq(FEE, 0.0055 ether);
+        assertEq(SELLER_AMOUNT, PRICE - 0.0055 ether);
     }
 }

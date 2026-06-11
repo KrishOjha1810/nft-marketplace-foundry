@@ -33,12 +33,7 @@ contract NFTMarketplace is Ownable {
         bool isERC1155
     );
 
-    event SaleCompleted(
-        uint256 saleId,
-        address indexed buyer,
-        uint256 price,
-        address paymentToken
-    );
+    event SaleCompleted(uint256 saleId, address indexed buyer, uint256 price, address paymentToken);
 
     constructor() Ownable(msg.sender) {}
 
@@ -52,23 +47,22 @@ contract NFTMarketplace is Ownable {
     ) external {
         address seller = msg.sender;
 
-        if (price <= 0) revert('The price should be greater than 0');
+        if (price <= 0) revert("The price should be greater than 0");
 
         if (isERC1155) {
-            if (quantity <= 0) revert('Quantity must be greater than 0');
+            if (quantity <= 0) revert("Quantity must be greater than 0");
 
-            if (
-                IERC1155(contractAddress).balanceOf(seller, tokenId) < quantity
-            ) revert('Insufficient balance');
+            if (IERC1155(contractAddress).balanceOf(seller, tokenId) < quantity) revert("Insufficient balance");
 
             if (
                 !IERC1155(contractAddress).isApprovedForAll(seller, address(this)) //checks whether the seller has approved marketplace contract to manage all ERC1155 tokens
             ) revert("Marketplace not approved to transfer ERC1155 NFTs");
         } else {
-            if (IERC721(contractAddress).ownerOf(tokenId) != seller)
+            if (IERC721(contractAddress).ownerOf(tokenId) != seller) {
                 revert("You're not the owner of this NFT");
+            }
 
-            if (quantity != 1) revert('Quantity must be 1 for an ERC721');
+            if (quantity != 1) revert("Quantity must be 1 for an ERC721");
 
             if (
                 IERC721(contractAddress).getApproved(tokenId) != address(this) //the the address that is approved is same as this marketplace address
@@ -87,83 +81,53 @@ contract NFTMarketplace is Ownable {
             isActive: true
         });
 
-        emit SaleCreated(
-            saleId,
-            seller,
-            contractAddress,
-            tokenId,
-            quantity,
-            price,
-            paymentToken,
-            isERC1155
-        );
+        emit SaleCreated(saleId, seller, contractAddress, tokenId, quantity, price, paymentToken, isERC1155);
     }
     //we need to call approve on ERC20 token to our contract before before buy();
+
     function buy(uint256 saleID) external payable {
-        Sale memory sale = sales[saleID]; // Use memeory to modify isActive
-        if (!sale.isActive) revert('Sale is not active');
+        Sale storage sale = sales[saleID]; // storage so isActive actually persists
+        if (!sale.isActive) revert("Sale is not active");
 
         address buyer = msg.sender;
         uint256 fee = (sale.price * 55) / 10000;
         uint256 sellerAmount = sale.price - fee;
 
+        // Effects before interactions: close the sale and book the fee up front so
+        // the same sale cannot be bought twice or re-entered during the transfers.
+        sale.isActive = false;
+        marketplaceFee += fee;
+
         if (sale.paymentToken == address(0)) {
-            if (msg.value < sale.price) revert('Incorrect ETH amount');
-            payable(sale.seller).transfer(sellerAmount);//to the owner of nft his eth amount 
+            if (msg.value < sale.price) revert("Incorrect ETH amount");
+            payable(sale.seller).transfer(sellerAmount); //to the owner of nft his eth amount
         } else {
-            IERC20(sale.paymentToken).transferFrom( //if not transfer the tokens 
-                buyer,
-                sale.seller,
-                sellerAmount
-            );
+            IERC20(sale.paymentToken).transferFrom( //if not transfer the tokens
+            buyer, sale.seller, sellerAmount);
         }
 
         if (sale.isERC1155) {
-            IERC1155(sale.contractAddress).safeTransferFrom(
-                sale.seller,
-                buyer,
-                sale.tokenId,
-                sale.quantity,
-                ''
-            );
+            IERC1155(sale.contractAddress).safeTransferFrom(sale.seller, buyer, sale.tokenId, sale.quantity, "");
         } else {
-            IERC721(sale.contractAddress).safeTransferFrom(
-                sale.seller,
-                buyer,
-                sale.tokenId
-            );
+            IERC721(sale.contractAddress).safeTransferFrom(sale.seller, buyer, sale.tokenId);
         }
-
-        sale.isActive = false;
-        marketplaceFee += fee;
 
         emit SaleCompleted(saleID, buyer, sale.price, sale.paymentToken);
     }
 
     function withdrawFees() external onlyOwner {
         uint256 amount = marketplaceFee;
-        if (amount <= 0) revert('No fees to withdraw');
+        if (amount <= 0) revert("No fees to withdraw");
 
         marketplaceFee = 0;
-        payable(owner()).transfer(amount); //transferring owner the marketplacefee 
+        payable(owner()).transfer(amount); //transferring owner the marketplacefee
     }
 
-    function onERC721Received(
-        address,
-        address,
-        uint256,
-        bytes memory
-    ) external pure returns (bytes32) {
+    function onERC721Received(address, address, uint256, bytes memory) external pure returns (bytes32) {
         revert("Your contract can't handle NFTs");
     }
 
-    function onERC1155Received(
-        address,
-        address,
-        uint256,
-        uint256,
-        bytes memory
-    ) external pure returns (bytes32) {
+    function onERC1155Received(address, address, uint256, uint256, bytes memory) external pure returns (bytes32) {
         revert("Your contract can't handle NFTs");
     }
 }
